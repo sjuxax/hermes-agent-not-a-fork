@@ -240,14 +240,14 @@ function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
 
   if (status === 'warning') {
     return (
-      <AlertCircle aria-label={copy.statusRecovered} className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      <AlertCircle aria-label={copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
     )
   }
 
   return (
     <CheckCircle2
       aria-label={copy.statusDone}
-      className="size-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
+      className="size-3.5 shrink-0 text-ds-success"
     />
   )
 }
@@ -300,13 +300,13 @@ function leadingStatus(isPending: boolean, status: ToolStatus): ToolStatus | und
 
 function SearchResultsList({ hits }: { hits: SearchResultRow[] }) {
   return (
-    <ol className="m-0 grid list-none gap-2.5 p-0">
+    <ol className="m-0 grid grid-cols-1 min-w-0 list-none gap-2.5 p-0">
       {hits.map((hit, index) => {
         const key = `${hit.url || hit.title}-${index}`
         const trimmedTitle = hit.title.trim()
 
         return (
-          <li className="grid min-w-0 gap-0.5" key={key}>
+          <li className="grid grid-cols-1 min-w-0 gap-0.5" key={key}>
             {hit.url ? (
               <PrettyLink
                 className={cn(SEARCH_HIT_TITLE_CLASS, 'block max-w-full')}
@@ -354,7 +354,7 @@ function ToolTitle({
           SCAFFOLD_LABEL_CLASS,
           isPending && 'text-(--conversation-scaffold-meta)',
           status === 'error' && 'text-destructive',
-          status === 'warning' && 'text-amber-700 dark:text-amber-300',
+          status === 'warning' && 'text-ds-warning',
           legendary && !isPending && 'tool-memory-legendary-title text-transparent'
         )}
       >
@@ -780,6 +780,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               titleAction={view.titleAction}
             />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
+            {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
             {showDiffStats && diffStats && (
               <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
                 {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
@@ -819,13 +820,19 @@ function ToolEntry({ part }: ToolEntryProps) {
 
 interface ToolDetailBodyProps {
   detailSections: { body: string; summary: string }
+  /** Cron rows summarize bounded output (a job, or at most 20 jobs); capping
+   *  that in a 5rem scroller only hid the tail of a schedule list behind a
+   *  scrollbar nobody asked for (HADESK-575). */
+  fullHeight?: boolean
   maxRenderChars?: number
   renderDetailAsCode: boolean
   view: ToolView
 }
 
 /** Error text, stdout/stderr split, or a normal detail block — one branch each. */
-function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
+function ToolDetailBody({ detailSections, fullHeight, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
+  const fullHeightClass = fullHeight ? 'max-h-none' : undefined
+
   return (
     view.status === 'error' ? (
       detailSections.summary || detailSections.body ? (
@@ -837,6 +844,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
             <pre
               className={cn(
                 'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
+                fullHeightClass,
                 detailSections.summary && 'mt-1.5'
               )}
             >
@@ -882,10 +890,13 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
         )}
       </div>
     ) : (
-      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+      <div
+        className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)"
+        data-slot="tool-detail"
+      >
         {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
         {renderDetailAsCode ? (
-          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere', fullHeightClass)}>
             {view.rendersAnsi ? (
               <AnsiText text={clampForDisplay(view.detail, maxRenderChars)} />
             ) : (
@@ -894,7 +905,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
           </pre>
         ) : (
           <CompactMarkdown
-            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
+            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere', fullHeightClass)}
             text={clampForDisplay(view.detail, maxRenderChars)}
           />
         )}
@@ -951,7 +962,7 @@ function ToolEntryBody({
 
   return (
     <div
-      className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
+      className="relative grid grid-cols-1 w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
       data-slot="tool-entry-body"
     >
       {hasCopyableOutput && (
@@ -992,6 +1003,7 @@ function ToolEntryBody({
       {showDetail && !showPayload && (
         <ToolDetailBody
           detailSections={detailSections}
+          fullHeight={part.toolName === 'cronjob'}
           maxRenderChars={maxRenderChars}
           renderDetailAsCode={renderDetailAsCode}
           view={view}
@@ -1035,7 +1047,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
         <span
           className={cn(
             'shrink-0 rounded bg-(--ui-bg-tertiary) px-1 py-px text-[length:calc(0.6rem*var(--conversation-meta-scale,1))] tabular-nums',
-            exitCode === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+            exitCode === 0 ? 'text-ds-success' : 'text-ds-warning'
           )}
         >
           exit {exitCode}
@@ -1121,7 +1133,7 @@ function ToolRunHeader({
 
   if (portal) {
     return (
-      <div data-conversation-scaffold="" data-tool-summary="">
+      <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
         <button
           aria-expanded={onToggle ? open : undefined}
           className="tool-summary-btn"
@@ -1159,7 +1171,7 @@ function ToolRunHeader({
   }
 
   return (
-    <div data-conversation-scaffold="" data-tool-summary="">
+    <div className="min-w-0" data-conversation-scaffold="" data-tool-summary="">
       <ScaffoldRow
         caretDurationMs={TOOL_DRAWER_HEIGHT_MS}
         caretEase={TOOL_DRAWER_HEIGHT_EASE}
@@ -1388,7 +1400,8 @@ function ToolRunFrame({
     <motion.div
       animate={{ height: collapsed ? 0 : 'auto' }}
       aria-hidden={collapsed || undefined}
-      className="grid min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
+      // `grid-cols-1` pins `minmax(0, 1fr)` so nowrap summaries and `overflow: clip` tickers cannot blow out an implicit `auto` track.
+      className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap) overflow-hidden"
       data-slot="tool-block"
       data-tool-count={count}
       data-tool-group=""
@@ -1413,7 +1426,7 @@ function ToolRunFrame({
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}
       <ToolDrawerBody focusRef={toggleRef} instant={instantClose} open={expanded}>
-        <div className="grid min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
           {children}
         </div>
       </ToolDrawerBody>

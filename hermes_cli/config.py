@@ -44,7 +44,7 @@ from hermes_constants import (
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
-from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
+from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_credential_values import (
@@ -56,7 +56,7 @@ from hermes_cli.config_backend import (
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, EmptyConfigRead, FailedConfigRead, _backups_dir_display,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
-    _warn_config_parse_failure, _yaml_error_details, _yaml_error_location)
+    _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
 
 logger = logging.getLogger(__name__)
 
@@ -1497,15 +1497,15 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
 
 
 def _explicit_config_paths(config: dict[str, Any]) -> set[tuple[str, ...]]:
-    """Leaf paths explicitly present in a RAW (un-normalized) config, so values injected by
-    normalisation are never mistaken for user-set ones. Feeds ``_strip_default_values``."""
+    """Leaf paths explicitly in a RAW config (never a value normalisation injected, nor a scalar where
+    the defaults hold settings, ``agent: fast``, that it replaced). Feeds ``_strip_default_values``."""
     paths: set[tuple[str, ...]] = set()
 
     def _walk(value: Any, path: tuple[str, ...]) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 _walk(child, path + (key,))
-        elif path:
+        elif path and not isinstance(cfg_get(DEFAULT_CONFIG, *path), dict):
             paths.add(path)
 
     _walk(config, ())
@@ -1550,7 +1550,7 @@ def _normalize_max_turns_config(config: dict[str, Any]) -> dict[str, Any]:
     """Move legacy root-level ``max_turns`` under ``agent``; the schema default is injected only
     when the user set max_turns somewhere (so save_config can otherwise omit it)."""
     config = dict(config)
-    agent_config = dict(config.get("agent") or {})
+    agent_config = section_mapping(config, "agent")
     if "max_turns" in config and "max_turns" not in agent_config:
         agent_config["max_turns"] = config["max_turns"]
     if agent_config or "agent" in config:  # a sparse save must not grow an `agent: {}` section
@@ -2009,6 +2009,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         from hermes_cli.moa_config import apply_user_moa_presets
         raw_good = load_newest_good_backup(config_path)
         if raw_good:  # a good copy that held no settings (``{}``) held no rules either (#165098)
+            raw_good["agent"] = section_mapping(raw_good, "agent")  # before the merge, as in a load (#144067)
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
@@ -2114,11 +2115,10 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 user_config = read_config_doc(config_path) or {}
                 _CONFIG_PARSE_FAILURES.pop(path_key, None)  # the file reads now (a transient error left the record)
 
-                if "max_turns" in user_config:
-                    agent_user_config = dict(user_config.get("agent") or {})
-                    if agent_user_config.get("max_turns") is None:
+                if "agent" in user_config or "max_turns" in user_config:  # non-mapping `agent:` -> defaults (#144067)
+                    agent_user_config = user_config["agent"] = section_mapping(user_config, "agent")
+                    if "max_turns" in user_config and agent_user_config.get("max_turns") is None:
                         agent_user_config["max_turns"] = user_config["max_turns"]
-                    user_config["agent"] = agent_user_config
                     user_config.pop("max_turns", None)
 
                 config = _deep_merge(config, user_config)
@@ -2244,13 +2244,11 @@ def save_config(
         config = _strip_managed_keys_for_save(config)
 
         ensure_hermes_home()
-        # Explicit paths come from the fail-closed raw read before normalisation so _strip_default_values
-        # keeps user-set defaults even when a cached read swallows transient stat/open errors (#113301).
+        # Explicit paths come from the fail-closed raw read so _strip_default_values keeps user-set defaults (#113301).
         from hermes_cli.config_backend import keeping_read_base
         _raw_for_paths = keeping_read_base(lambda: require_readable_config_before_write(config_path))
         from hermes_cli.config_worker_save import rebase_for_save  # frozen-worker writes + merge_existing
         config = rebase_for_save(config, _raw_for_paths, merge_existing)
-
         normalized = current_normalized = _canonicalize_config(config)
         canonical_raw = _canonicalize_config(_raw_for_paths) if _raw_for_paths else {}
         if _raw_for_paths:
@@ -2263,6 +2261,8 @@ def save_config(
 
         _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
         note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+        from hermes_cli.config_backups import backup_before_shrink
+        backup_before_shrink(config_path, canonical_raw, normalized)
         normalized = EmptyConfigRead.carry(source_config, normalized)
         atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
         _mark_empty_read_saved(source_config)
@@ -2911,7 +2911,7 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     Bare ``model`` is the exception: its string default is the model-id shorthand, so a structured
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435)."""
-    if isinstance(_default_value_for_key(key), str) and not (
+    if isinstance(_default_value_for_key(key), str) and _legacy_boolean_word(key, value) is None and not (
             key == "model" and _looks_structured_value(value)):
         return value
     stripped = value.strip()
@@ -3417,8 +3417,8 @@ def _cmd_config_migrate(args):
     missing_env = get_missing_env_vars(required_only=False)
     missing_config = get_missing_config_fields()
     current_ver, latest_ver = check_config_version(raise_on_parse_error=True)
-
-    if not missing_env and not missing_config and current_ver >= latest_ver:
+    from hermes_cli.config_migrations import migration_due  # a current stamp may still owe a step (#150362)
+    if not missing_env and not missing_config and not migration_due(current_ver, latest_ver):
         print(color("✓ Configuration is up to date!", Colors.GREEN))
         print()
         return
